@@ -181,7 +181,7 @@ def run_mutators(
                 errors="replace",
                 timeout=30,
                 check=False,
-                env=os.environ.copy(),
+                env=_clean_env(),
             )
         except (OSError, subprocess.SubprocessError) as exc:
             failure = f"{label}: {type(exc).__name__}: {exc}"
@@ -215,7 +215,7 @@ def run_reports(
                 errors="replace",
                 timeout=30,
                 check=False,
-                env=os.environ.copy(),
+                env=_clean_env(),
             )
         except (OSError, subprocess.SubprocessError) as exc:
             messages.append(f"{label}: {type(exc).__name__}: {exc}")
@@ -360,3 +360,10 @@ def _lsp_diagnostic_reports(
         if len(messages) >= 20:
             break
     return messages[:20]
+
+
+def _clean_env() -> dict[str, str]:
+    # Lazy import: mjj.tools imports this module.
+    from .tools.shell import _scrubbed_env
+
+    return _scrubbed_env()

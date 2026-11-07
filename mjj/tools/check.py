@@ -24,6 +24,7 @@ from ..hygiene import (
 )
 from ..syntax import validate_path
 from .base import ToolContext, ToolResult
+from .shell import _scrubbed_env
 
 
 @dataclass
@@ -316,7 +317,7 @@ def _compiler_commands(
     root: Path, paths: list[Path]
 ) -> list[tuple[str, list[str], dict[str, str]]]:
     commands: list[tuple[str, list[str], dict[str, str]]] = []
-    environment = dict(os.environ)
+    environment = _scrubbed_env()
     python_files = [
         str(path) for path in paths if path.suffix.lower() in {".py", ".pyi"}
     ]

@@ -330,6 +330,8 @@ class _WorkspaceTool:
         ) and args.get("path") is not None:
             if not self._inside(ctx, args["path"]):
                 return "path must stay inside the user workspace"
+        if self.name in ("check", "checkpoint"):
+            return f"{self.name} is unavailable on the hosted agent"
         if self.name != "shell":
             return ""
         if args.get("background", False):
@@ -343,11 +345,16 @@ class _WorkspaceTool:
             try:
                 parts = shlex.split(command)
             except ValueError:
-                return ""
+                return "cannot parse command"
         elif isinstance(command, list):
             parts = command
         else:
-            return ""
+            return "command must be a string or argv array"
+        from .tools.shell import hosted_command_error
+
+        policy_error = hosted_command_error(parts)
+        if policy_error:
+            return policy_error
         for index, part in enumerate(parts):
             if not isinstance(part, str):
                 continue

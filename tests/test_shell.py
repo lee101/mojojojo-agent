@@ -189,3 +189,47 @@ def test_shell_timeout_and_output_clipping(tmp_path):
     assert "timed out" in timeout.output
     assert clipped.ok
     assert clipped_ctx.ledger.drops
+
+
+def test_hosted_policy_allows_plain_reads_and_rejects_bypasses() -> None:
+    from mjj.tools.shell import hosted_command_error as err
+
+    for ok in (
+        ["cat", "a.txt"],
+        ["ls", "-la"],
+        ["head", "-n", "5", "a"],
+        ["head", "-5", "a"],
+        ["grep", "-rin", "needle", "."],
+        ["rg", "-n", "-C", "2", "needle"],
+        ["rg", "-e", "-x", "."],
+    ):
+        assert err(ok) == "", ok
+    for bad in (
+        ["git", "grep", "--no-index", "-Osh -c id #", "x", "."],
+        ["git", "status"],
+        ["uniq", "in", "out"],
+        ["file", "-f/etc/passwd"],
+        ["grep", "-f/etc/shadow", "x"],
+        ["grep", "-f", "/etc/shadow", "x"],
+        ["rg", "-iz", "x"],
+        ["rg", "-z", "x"],
+        ["rg", "--pre", "sh", "x"],
+        ["rg", "--pre=sh", "x"],
+        ["rg", "--search-zip", "x"],
+        ["rg", "--output=x"],
+        ["head", "-nfoo", "a"],
+        ["echo", "hi"],
+        ["/bin/cat", "a"],
+        ["cat", "--output=x"],
+    ):
+        assert err(bad) != "", bad
+
+
+def test_non_hosted_safe_rejects_glued_flag_bypasses() -> None:
+    assert not _safe(["git", "grep", "--no-index", "-Ocmd", "x"], False)
+    assert not _safe(["git", "grep", "--open-files-in-pager=cmd", "x"], False)
+    assert not _safe(["rg", "-iz", "x"], False)
+    assert not _safe(["grep", "-f/etc/shadow", "x"], False)
+    assert not _safe(["uniq", "in", "out"], False)
+    assert not _safe(["file", "-f/etc/passwd"], False)
+    assert not _safe(["git", "status"], False, hosted=True)

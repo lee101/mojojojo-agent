@@ -20,7 +20,6 @@ _SAFE_COMMANDS = {
     "dirname",
     "echo",
     "false",
-    "file",
     "grep",
     "head",
     "id",
@@ -38,7 +37,6 @@ _SAFE_COMMANDS = {
     "tr",
     "true",
     "uname",
-    "uniq",
     "wc",
     "which",
     "whoami",
@@ -66,9 +64,127 @@ _UNSAFE_FIND = {
     "-ok",
     "-okdir",
 }
-_UNSAFE_RG = {"--hostname-bin", "--pre", "--search-zip", "-z"}
-_UNSAFE_GIT_OPTIONS = {"--ext-diff", "--output", "--paginate", "-p", "--textconv"}
+_UNSAFE_RG = {"--hostname-bin", "--pre", "--pre-glob", "--search-zip", "-z"}
+_UNSAFE_GIT_OPTIONS = {
+    "--ext-diff",
+    "--output",
+    "--paginate",
+    "-p",
+    "--textconv",
+    "--open-files-in-pager",
+}
 _SHELL_OPERATORS = {"&&", "||", "|", ";", "&", ">", ">>", "<", "<<"}
+
+
+# Hosted (multi-tenant) auto-run policy.  Deliberately tiny: a command runs
+# unapproved only if its executable is listed and every option is an exact,
+# known-harmless flag.  Short flags may be clustered only when every letter is
+# a known no-value flag; value-taking flags must carry a separate numeric (or,
+# for -e, pattern) argument so nothing glued to a flag can be interpreted as a
+# path or command (-f/etc/shadow, -O'sh -c ...').  git, uniq, file, find etc.
+# are not auto-run when hosted.
+_HOSTED_FLAGS = {
+    # name: (bool short letters, numeric short letters, bool long, numeric long)
+    "cat": ("nbsvET", "", frozenset({"--number", "--squeeze-blank"}), frozenset()),
+    "ls": (
+        "lahAdFRtSr1",
+        "",
+        frozenset({"--all", "--almost-all", "--human-readable"}),
+        frozenset(),
+    ),
+    "head": ("qv", "nc", frozenset({"--quiet", "--verbose"}), frozenset({"--lines", "--bytes"})),
+    "tail": ("qv", "nc", frozenset({"--quiet", "--verbose"}), frozenset({"--lines", "--bytes"})),
+    "wc": ("lwcm", "", frozenset({"--lines", "--words", "--bytes", "--chars"}), frozenset()),
+    "grep": (
+        "inrlLcvwxFEHhsIaq",
+        "ABCm",
+        frozenset(
+            {
+                "--ignore-case", "--line-number", "--recursive", "--files-with-matches",
+                "--files-without-match", "--count", "--invert-match", "--word-regexp",
+                "--line-regexp", "--fixed-strings", "--extended-regexp", "--with-filename",
+                "--no-filename", "--no-messages", "--text", "--quiet",
+            }
+        ),
+        frozenset({"--max-count", "--after-context", "--before-context", "--context"}),
+    ),
+    "rg": (
+        "inlLcvwxFHhsaS",
+        "ABCm",
+        frozenset(
+            {
+                "--ignore-case", "--line-number", "--files-with-matches", "--files-without-match",
+                "--count", "--invert-match", "--word-regexp", "--line-regexp",
+                "--fixed-strings", "--with-filename", "--no-filename", "--no-messages",
+                "--text", "--smart-case", "--hidden", "--no-heading", "--no-config",
+                "--files", "--no-ignore",
+            }
+        ),
+        frozenset({"--max-count", "--after-context", "--before-context", "--context"}),
+    ),
+}
+_PATTERN_COMMANDS = {"grep", "rg"}
+
+
+def hosted_command_error(command: list[str]) -> str:
+    """Return "" if argv may auto-run on the hosted agent, else the reason."""
+    if not command or not all(isinstance(part, str) for part in command):
+        return "command must be a non-empty argv"
+    name = command_name(command[0])
+    spec = _HOSTED_FLAGS.get(name)
+    if spec is None or command[0] != name:
+        return "command is not on the hosted allowlist"
+    bools, nums, long_bool, long_num = spec
+    args = command[1:]
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        index += 1
+        if arg == "--":
+            break
+        if arg == "-" or not arg.startswith("-"):
+            continue
+        bad = f"option not allowed on the hosted agent: {arg}"
+        if arg.startswith("--"):
+            flag, eq, value = arg.partition("=")
+            if flag in long_bool and not eq:
+                continue
+            if flag in long_num:
+                if eq:
+                    if not value.isdigit():
+                        return bad
+                elif index < len(args) and args[index].isdigit():
+                    index += 1
+                else:
+                    return bad
+                continue
+            return bad
+        body = arg[1:]
+        if name in ("head", "tail", "grep", "rg") and body.isdigit():
+            continue
+        position = 0
+        while position < len(body):
+            letter = body[position]
+            position += 1
+            if letter in bools:
+                continue
+            if name in _PATTERN_COMMANDS and letter == "e" and position == len(body):
+                if index >= len(args):
+                    return bad
+                index += 1
+                break
+            if letter in nums:
+                rest = body[position:]
+                if rest:
+                    if not rest.isdigit():
+                        return bad
+                elif index < len(args) and args[index].isdigit():
+                    index += 1
+                else:
+                    return bad
+                break
+            return bad
+    return ""
 
 
 @dataclass
@@ -106,17 +222,26 @@ def _result(
     )
 
 
-def _safe(command: list[str], use_shell: bool) -> bool:
+def _short_cluster_has(arg: str, letter: str) -> bool:
+    return arg.startswith("-") and not arg.startswith("--") and letter in arg[1:]
+
+
+def _safe(command: list[str], use_shell: bool, hosted: bool = False) -> bool:
     if use_shell or not command:
         return False
+    if hosted:
+        return hosted_command_error(command) == ""
     executable = command_name(command[0])
     if executable in _SAFE_COMMANDS:
         if executable == "rg":
             return not any(
                 arg in _UNSAFE_RG
                 or any(arg.startswith(option + "=") for option in _UNSAFE_RG)
+                or _short_cluster_has(arg, "z")
                 for arg in command[1:]
             )
+        if executable == "grep":
+            return not any(_short_cluster_has(arg, "f") for arg in command[1:])
         return True
     if executable == "find":
         return not any(arg in _UNSAFE_FIND for arg in command[1:])
@@ -124,7 +249,8 @@ def _safe(command: list[str], use_shell: bool) -> bool:
         return False
     if any(
         arg in _UNSAFE_GIT_OPTIONS
-        or arg.startswith("--output=")
+        or arg.startswith(("--output=", "--open-files-in-pager="))
+        or _short_cluster_has(arg, "O")
         for arg in command[1:]
     ):
         return False
@@ -254,7 +380,7 @@ class ShellTool:
             return _result(ctx, f"not a directory: {cwd_arg or cwd}", ok=False)
 
         shown = _display(command)
-        if not _safe(policy_argv, use_shell) and ctx.approve is not None:
+        if not _safe(policy_argv, use_shell, bool(ctx.state.get("hosted"))) and ctx.approve is not None:
             request = {
                 "command": shown,
                 "cwd": str(cwd),

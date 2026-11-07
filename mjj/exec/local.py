@@ -352,10 +352,17 @@ def run_sandbox(
 ) -> ExecutionResult:
     """Run in the host jail or loopback worker, degrading visibly to inproc."""
     failures: list[str] = []
+    require_jail = os.environ.get("MJJ_REQUIRE_JAIL", "").strip().lower() in {
+        "1", "true", "yes", "on",
+    }
+    if require_jail and packages:
+        raise BackendUnavailable("packages need an unjailed worker; MJJ_REQUIRE_JAIL is set")
     if not packages:
         try:
             return _run_jail(code, timeout=timeout)
         except BackendUnavailable as exc:
+            if require_jail:
+                raise BackendUnavailable(f"MJJ_REQUIRE_JAIL is set and the jail failed: {exc}") from None
             failures.append(str(exc))
     try:
         from .remote import run_worker

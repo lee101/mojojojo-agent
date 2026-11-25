@@ -111,6 +111,11 @@ def test_discovers_codex_and_opencode_skill_roots(tmp_path: Path, monkeypatch) -
 def test_loads_stdio_mcp_from_agent_plugin(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("MJJ_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    # The plugin names the interpreter by basename; make sure it resolves on
+    # PATH even when the venv is not activated (e.g. `.venv/bin/python -m pytest`).
+    monkeypatch.setenv(
+        "PATH", str(Path(sys.executable).parent) + os.pathsep + os.environ.get("PATH", "")
+    )
     (tmp_path / ".git").mkdir()
     _write_plugin(
         tmp_path / ".agents" / "plugins",

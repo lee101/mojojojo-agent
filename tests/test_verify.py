@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import os
+import sys
 from pathlib import Path
 
 from mjj.ledger import Ledger
@@ -31,7 +33,15 @@ def test_discover_falls_back_to_pytest(tmp_path: Path, monkeypatch) -> None:
     assert shell is False
 
 
-def test_verify_tool_runs_override(tmp_path: Path) -> None:
+def _python_on_path(monkeypatch) -> None:
+    # The override commands spell a bare `python`; macOS and many Linux distros
+    # ship only `python3`, so expose the interpreter running the tests.
+    bindir = os.path.dirname(sys.executable)
+    monkeypatch.setenv("PATH", bindir + os.pathsep + os.environ.get("PATH", ""))
+
+
+def test_verify_tool_runs_override(tmp_path: Path, monkeypatch) -> None:
+    _python_on_path(monkeypatch)
     registry = build_registry(only=["verify"])
     context = ToolContext(tmp_path, Ledger())
     result = registry.dispatch(
@@ -44,7 +54,8 @@ def test_verify_tool_runs_override(tmp_path: Path) -> None:
     assert "ok" in result.output
 
 
-def test_verify_tool_reports_failure(tmp_path: Path) -> None:
+def test_verify_tool_reports_failure(tmp_path: Path, monkeypatch) -> None:
+    _python_on_path(monkeypatch)
     tool = VerifyTool()
     context = ToolContext(tmp_path, Ledger())
     result = tool.run({"command": "python -c \"raise SystemExit(7)\""}, context)

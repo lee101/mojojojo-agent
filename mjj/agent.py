@@ -285,7 +285,9 @@ class Agent:
                 )
                 if autonomous and under_limit:
                     autonomous_turns += 1
-                    follow_up = _autonomous_prompt(auto_next_steps, auto_next_idea)
+                    follow_up = _autonomous_prompt(
+                        auto_next_steps, auto_next_idea, turn=autonomous_turns
+                    )
                     self.user(follow_up)
                     yield Step(
                         kind="autonomous",
@@ -679,24 +681,83 @@ def _dedupe_images(images: tuple[ImageAttachment, ...]) -> tuple[ImageAttachment
     return tuple(unique)
 
 
-def _autonomous_prompt(next_steps: bool, next_idea: bool) -> str:
+_AUTO_NEXT_REVIEW_INTERVAL = 3
+
+_AUTO_NEXT_STEPS_TEMPLATES: tuple[str, ...] = (
+    "Continue with the most valuable next implementation step toward the current "
+    "objective, then run focused verification before stopping.",
+    "Inspect the current workspace state, fix the next concrete issue or gap, "
+    "and verify the result with targeted checks.",
+    "Carry the work forward pragmatically: implement the next concrete change, "
+    "test it (using `py`/Mojo env when benchmarking or validating logic), and check for regressions.",
+    "Audit edge cases, error handling, and test coverage on the changes so far, "
+    "and close the most important remaining gap.",
+)
+
+_AUTO_NEXT_IDEA_TEMPLATES: tuple[str, ...] = (
+    "Search the codebase for TODOs, architectural gaps, or reliability issues. "
+    "Compile a prioritized list of at least three concrete next ideas ranked by impact vs. effort, "
+    "then immediately select and begin implementing the #1 highest-impact idea with focused verification.",
+    "Inspect performance bottlenecks, hot paths, or compute-heavy code (you can benchmark in Python/Mojo "
+    "via `py` in our Mojo env). Produce a prioritized next-ideas list ranked by measurable speedup, "
+    "then automatically start implementing and verifying the top idea.",
+    "Audit test coverage, edge cases, and failure modes across recently touched modules. "
+    "Build a prioritized list of high-value improvements, then pick the top-ranked item "
+    "and start implementing it right away.",
+    "Evaluate developer experience, CLI/TUI ergonomics, and clarity of outputs/errors. "
+    "Draft a prioritized next-ideas list ranked by user impact, then immediately begin "
+    "implementing and testing the highest-impact improvement.",
+)
+
+_AUTO_NEXT_STEPS_REVIEW_TEMPLATE = (
+    "Review: Step back and assess your recent reasoning, tool trace, and the original "
+    "objective. Confirm whether you are on track, run any missing verification, and "
+    "take the highest-value next concrete step."
+)
+
+_AUTO_NEXT_IDEA_REVIEW_TEMPLATE = (
+    "Review: Step back and assess your recent improvements, tool trace, and overall "
+    "codebase health. If the current improvement is complete and verified, search for a "
+    "fresh prioritized list of next ideas and immediately start the #1 item; otherwise "
+    "finish and verify the current work."
+)
+
+
+def _autonomous_prompt(next_steps: bool, next_idea: bool, turn: int = 1) -> str:
+    turn_idx = max(1, int(turn))
+    review_turn = turn_idx % _AUTO_NEXT_REVIEW_INTERVAL == 0
+    non_review_idx = (turn_idx - 1) - ((turn_idx - 1) // _AUTO_NEXT_REVIEW_INTERVAL)
+
     instructions = [
         "You are in AUTONOMOUS MODE. Continue without routine confirmation; the "
         "active tool permission policy still applies."
     ]
-    if next_steps:
-        instructions.append(
-            "Continue the current objective through its next concrete steps. "
-            "Execute them in order and run relevant checks."
-        )
-    if next_idea:
-        instructions.append(
-            "When the current objective is genuinely complete, identify three useful "
-            "improvements not already completed or rejected in this transcript, choose "
-            "the highest-impact one, and begin implementing it."
-        )
+    if review_turn:
+        if next_idea and not next_steps:
+            instructions.append(_AUTO_NEXT_IDEA_REVIEW_TEMPLATE)
+        elif next_steps and not next_idea:
+            instructions.append(_AUTO_NEXT_STEPS_REVIEW_TEMPLATE)
+        else:
+            instructions.append(_AUTO_NEXT_STEPS_REVIEW_TEMPLATE)
+            instructions.append(_AUTO_NEXT_IDEA_REVIEW_TEMPLATE)
+    else:
+        if next_steps:
+            instructions.append(
+                _AUTO_NEXT_STEPS_TEMPLATES[
+                    non_review_idx % len(_AUTO_NEXT_STEPS_TEMPLATES)
+                ]
+            )
+        if next_idea:
+            instructions.append(
+                _AUTO_NEXT_IDEA_TEMPLATES[
+                    non_review_idx % len(_AUTO_NEXT_IDEA_TEMPLATES)
+                ]
+            )
     if next_steps and next_idea:
-        instructions.append("Repeat this cycle until a human interrupts you.")
+        instructions.append(
+            "Finish active next steps first, then transition seamlessly into prioritized "
+            "next-idea discovery and immediate execution. Repeat until interrupted."
+        )
     return "\n\n".join(instructions)
 
 

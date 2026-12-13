@@ -373,8 +373,8 @@ def test_model_selection_accepts_number_substring_and_relative_change(
     app = InteractiveApp(agent, _args())
 
     app.command("/model 2")
-    assert agent.client.model == "gpt-5.6-sol"
-    assert 'model = "gpt-5.6-sol"' in (tmp_path / "home" / "config.toml").read_text(
+    assert agent.client.model == "gpt-6.3-astra"
+    assert 'model = "gpt-6.3-astra"' in (tmp_path / "home" / "config.toml").read_text(
         encoding="utf-8"
     )
     app.command("/model terra")
@@ -394,7 +394,8 @@ def test_model_selection_accepts_number_substring_and_relative_change(
     app.command("/model")
     output = capsys.readouterr().out
     assert "saved defaults" in output
-    assert "* 2. gpt-5.6-sol" in output
+    assert "2. gpt-6.3-astra" in output
+    assert "* 3. gpt-5.6-sol" in output
     assert "ambiguous model" in output
     assert "/model NUMBER|NAME|next|prev" in output
     text = (tmp_path / "home" / "config.toml").read_text(encoding="utf-8")

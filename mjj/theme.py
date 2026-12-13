@@ -21,6 +21,7 @@ _ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 PALETTE: dict[str, str] = {
     "accent": "\x1b[36m",
     "accent_bold": "\x1b[1;36m",
+    "badge_mojo": "\x1b[1;33m",
     "bold": "\x1b[1m",
     "border": "\x1b[2m",
     "code": "\x1b[33m",
@@ -30,6 +31,8 @@ PALETTE: dict[str, str] = {
     "diff_meta": "\x1b[1m",
     "error": "\x1b[31m",
     "muted": "\x1b[2m",
+    "reasoning": "\x1b[2;3m",
+    "rule": "\x1b[2m",
     "success": "\x1b[32m",
     "warn": "\x1b[33m",
 }
@@ -183,12 +186,31 @@ def prompt_toolkit_style_dict(
     }
 
 
+def format_rule(
+    label: str = "",
+    *,
+    width: int = 56,
+    enabled: bool | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> str:
+    """Return a clean op-inspired horizontal rule with an optional label."""
+    if not label:
+        return style("─" * max(width, 8), "rule", enabled=enabled, environ=environ)
+    prefix = "── "
+    suffix_len = max(4, width - len(prefix) - len(label) - 1)
+    left = style(prefix, "rule", enabled=enabled, environ=environ)
+    mid = style(label, "muted", enabled=enabled, environ=environ)
+    right = style(" " + "─" * suffix_len, "rule", enabled=enabled, environ=environ)
+    return f"{left}{mid}{right}"
+
+
 __all__ = [
     "PALETTE",
     "RESET",
     "color_enabled",
     "format_diff",
     "format_diff_line",
+    "format_rule",
     "live_prompt_html",
     "prompt_html",
     "prompt_toolkit_style_dict",

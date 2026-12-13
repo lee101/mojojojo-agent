@@ -13,7 +13,10 @@ from .base import ToolContext, ToolResult
 class PyTool:
     name: str = "py"
     requires_approval: ClassVar[bool] = True
-    description: str = "Run Python; pure code is local/JIT, unsafe code is isolated."
+    description: str = (
+        "Run Python experiments or computation; pure Python auto-compiles to native Mojo "
+        "(mojosub) in our Mojo env with Python fallback, unsafe code runs isolated."
+    )
     parameters: dict = None  # type: ignore[assignment]
 
     def __post_init__(self) -> None:

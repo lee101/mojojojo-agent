@@ -1,7 +1,15 @@
-from mjj.prompt import for_model, model_family, split_cache_layers
+from mjj.prompt import SYSTEM_PROMPT, for_model, model_family, split_cache_layers
+
+
+def test_system_prompt_guides_mojo_env_experiments() -> None:
+    assert "mojosub" in SYSTEM_PROMPT
+    assert "Mojo environment" in SYSTEM_PROMPT
+    assert ".mojo" in SYSTEM_PROMPT
 
 
 def test_model_family_recognizes_provider_qualified_models() -> None:
+    assert model_family("gpt-6.3-astra") == "codex"
+    assert model_family("openai/gpt-6.3-astra") == "codex"
     assert model_family("gpt-5.3-codex") == "codex"
     assert model_family("openai/gpt-5.3-codex") == "codex"
     assert model_family("gpt-5.6-sol") == "codex"

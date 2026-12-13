@@ -64,3 +64,37 @@ def test_prompt_helpers_and_toolbar_style_respect_no_color() -> None:
     assert "noreverse" in pt_color["bottom-toolbar"]
     pt_plain = theme.prompt_toolkit_style_dict(environ={"NO_COLOR": "1"})
     assert "ansicyan" not in str(pt_plain)
+
+
+def test_format_rule_and_reasoning_style_respect_no_color() -> None:
+    from mjj.theme import format_rule, strip_ansi, style
+
+    styled_rule = format_rule("ready · 1.2s", enabled=True)
+    assert "ready · 1.2s" in strip_ansi(styled_rule)
+    assert "──" in strip_ansi(styled_rule)
+    plain_rule = format_rule("ready · 1.2s", enabled=False)
+    assert "\x1b[" not in plain_rule
+    assert "ready · 1.2s" in plain_rule
+    assert "\x1b[2;3m" in style("thinking", "reasoning", enabled=True)
+    assert style("thinking", "reasoning", enabled=False) == "thinking"
+
+
+def test_autonomous_prompt_rotates_and_reviews() -> None:
+    from mjj.agent import _autonomous_prompt
+
+    p1 = _autonomous_prompt(False, True, turn=1)
+    p2 = _autonomous_prompt(False, True, turn=2)
+    p3 = _autonomous_prompt(False, True, turn=3)
+    assert p1 != p2
+    assert "prioritized" in p1.lower()
+    assert "prioritized" in p2.lower()
+    assert "review:" in p3.lower()
+
+    s1 = _autonomous_prompt(True, False, turn=1)
+    s2 = _autonomous_prompt(True, False, turn=2)
+    s3 = _autonomous_prompt(True, False, turn=3)
+    assert s1 != s2
+    assert "review:" in s3.lower()
+
+    both = _autonomous_prompt(True, True, turn=1)
+    assert "transition seamlessly" in both.lower()

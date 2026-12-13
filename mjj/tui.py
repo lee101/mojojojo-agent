@@ -17,6 +17,7 @@ import html
 import json
 import os
 import re
+import shutil
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -158,6 +159,7 @@ from .terminal_images import render_terminal_image, terminal_image_protocol
 from .theme import (
     color_enabled,
     format_diff,
+    format_rule,
     live_prompt_html,
     prompt_html,
     prompt_toolkit_style_dict,
@@ -229,6 +231,7 @@ MODEL_PRESETS = {
     "auto": ("auto",),
     "openai": (
         "auto",
+        "gpt-6.3-astra",
         "gpt-5.6-sol",
         "gpt-5.6-terra",
         "gpt-5.6-luna",
@@ -485,6 +488,7 @@ def _model_choices(provider: str) -> tuple[str, ...]:
 
 _MODEL_DESCRIPTIONS = {
     "auto": "choose the best available route",
+    "gpt-6.3-astra": "flagship OpenAI Astra 6.3 coding & multimodal",
     "gpt-5.6-sol": "capability-first OpenAI coding",
     "gpt-5.6-terra": "balanced OpenAI coding",
     "gpt-5.6-luna": "fast, lower-cost OpenAI coding",
@@ -1012,11 +1016,17 @@ class InteractiveApp:
             else "Enter send · / commands · Ctrl+R history"
         )
         brand = "<ansicyan><b>mjj</b></ansicyan>" if color_enabled() else "<b>mjj</b>"
+        mojo_env = _mojo_env_label(self.agent.cwd)
+        mojo_pill = (
+            f" · <ansiyellow><b>{html.escape(mojo_env)}</b></ansiyellow>"
+            if mojo_env and color_enabled()
+            else (f" · {html.escape(mojo_env)}" if mojo_env else "")
+        )
         return HTML(
             f" {brand} · "
             f"{html.escape(cwd)} · model <b>{html.escape(self.agent.client.model)}</b>"
             f" · reasoning <b>{html.escape(self.agent.client.effort)}</b>"
-            f" · provider {html.escape(self.provider)}{auto}{goal_label}{plan_label}{images}{queue}\n"
+            f" · provider {html.escape(self.provider)}{mojo_pill}{auto}{goal_label}{plan_label}{images}{queue}\n"
             f" <b>stats</b> · ↑{_format_count(usage.input_tokens)}"
             f" ↓{_format_count(usage.output_tokens)}/{html.escape(max_label)}"
             f" · {_format_count(usage.total_tokens)} tokens"
@@ -1057,12 +1067,14 @@ class InteractiveApp:
             else "/reasoning changes effort"
         )
         bar = style("│", "border")
+        mojo_env = _mojo_env_label(self.agent.cwd)
+        mojo_part = f"  ·  {style(mojo_env, 'badge_mojo')}" if mojo_env else ""
         print_formatted_text(
             ANSI(
                 f"{style('╭─ mjj', 'accent_bold')}  {style('coding agent', 'muted')}\n"
                 f"{bar}  model {style(self.agent.client.model, 'bold')}"
                 f"  ·  reasoning {style(self.agent.client.effort, 'bold')}"
-                f"  ·  provider {self.provider}\n"
+                f"  ·  provider {self.provider}{mojo_part}\n"
                 f"{bar}  {style(f'Enter sends · / opens commands · {input_hint}', 'muted')}\n"
                 f"{style('╰─', 'border')}  {style('while working: Enter steers now · Tab queues next · Ctrl+T shows full tool output · /tips', 'muted')}"
             )
@@ -1188,8 +1200,24 @@ class InteractiveApp:
         text_needs_newline = False
         code_block = False
         reasoning_open = False
+        reasoning_buffer = ""
         last_usage: Step | None = None
         failed = False
+
+        def emit_reasoning(chunk: str, *, flush: bool = False) -> None:
+            nonlocal reasoning_buffer
+            rail = style("  │ ", "border")
+            reasoning_buffer += chunk
+            while "\n" in reasoning_buffer:
+                line, reasoning_buffer = reasoning_buffer.split("\n", 1)
+                print_formatted_text(
+                    ANSI(f"{rail}{style(line, 'reasoning')}"), end="\n"
+                )
+            if flush and reasoning_buffer:
+                print_formatted_text(
+                    ANSI(f"{rail}{style(reasoning_buffer, 'reasoning')}"), end="\n"
+                )
+                reasoning_buffer = ""
 
         def emit_text(chunk: str, *, flush: bool = False) -> None:
             nonlocal text_buffer, text_needs_newline, code_block
@@ -1222,9 +1250,9 @@ class InteractiveApp:
             nonlocal reasoning_open
             if not reasoning_open:
                 return
-            # Reasoning deltas do not reliably end with a newline. Close the
-            # block explicitly so the final answer can never run into it.
-            print()
+            # Reasoning deltas do not reliably end with a newline. Flush and
+            # close the block explicitly so the final answer never runs into it.
+            emit_reasoning("", flush=True)
             print_formatted_text(ANSI(style("  └─ end reasoning", "muted")))
             reasoning_open = False
 
@@ -1245,7 +1273,7 @@ class InteractiveApp:
                 if not reasoning_open:
                     print_formatted_text(ANSI(style("  ┌─ reasoning", "muted")))
                     reasoning_open = True
-                print(step.text, end="", flush=True)
+                emit_reasoning(step.text)
             elif step.kind == "text":
                 close_reasoning()
                 if not text_open:
@@ -1281,7 +1309,15 @@ class InteractiveApp:
                     print_formatted_text(ANSI(style(f"    ✓ {summary}", "success")))
                 else:
                     preview = _result_preview(step.text)
-                    if preview:
+                    if step.name == "py" and _is_mojo_accelerated(step.text):
+                        badge = style("⚡ mojo", "badge_mojo")
+                        if preview:
+                            print_formatted_text(
+                                ANSI(f"    {badge} {style(preview.lstrip(), 'muted')}")
+                            )
+                        else:
+                            print_formatted_text(ANSI(f"    {badge}"))
+                    elif preview:
                         print_formatted_text(ANSI(style(preview, "muted")))
             elif step.kind == "autonomous":
                 close_reasoning()
@@ -1336,7 +1372,7 @@ class InteractiveApp:
                 detail = (
                     f" · {last_usage.meta.get('seconds', 0):g}s · {last_usage.text}"
                 )
-            print_formatted_text(ANSI(style(f"ready{detail}", "muted")))
+            print_formatted_text(ANSI(format_rule(f"ready{detail}")))
 
     def _show_activity(self) -> None:
         state = "full" if self.transcript_expanded else "compact"
@@ -2327,6 +2363,29 @@ def _format_markdown_line(line: str, in_code: bool) -> tuple[str, bool]:
             False,
         )
     return styled, False
+
+
+def _mojo_env_label(cwd: str | Path) -> str:
+    """Return a short badge when a Mojo runtime is available for experiments."""
+    env_mojo = os.environ.get("MOJOSUB_MOJO", "").strip()
+    if env_mojo and Path(env_mojo).is_file():
+        return "⚡ mojo"
+    base = Path(cwd)
+    for candidate in (
+        base / ".pixi" / "envs" / "default" / "bin" / "mojo",
+        Path(__file__).resolve().parents[1] / ".pixi" / "envs" / "default" / "bin" / "mojo",
+    ):
+        if candidate.is_file():
+            return "⚡ mojo"
+    if shutil.which("mojo"):
+        return "⚡ mojo"
+    return ""
+
+
+def _is_mojo_accelerated(text: str) -> bool:
+    """Return whether a ``py`` tool result summary indicates Mojo acceleration."""
+    head = text.splitlines()[0].lower() if text else ""
+    return "accel" in head or "mojosub" in head or "mojo" in head
 
 
 def _result_preview(text: str, lines: int = 3, width: int = 240) -> str:

@@ -24,9 +24,12 @@ Tools:
 - `list`, `search`, and ranged `read` replace shell `find`, `tree`, `rg`, and
   `sed`; they are faster in-process and return bounded output. Use `shell` for
   builds, tests, git, and anything the other tools do not cover.
-- `py` to compute. It runs natively (Python compiled to Mojo), so measuring is
-  cheaper than reasoning about performance in your head. Use it for real work:
-  parsing, counting, simulating, checking a hypothesis against data.
+- `py` to compute and run experiments. Pure Python is auto-compiled to native
+  Mojo (`mojosub`) in our Mojo environment with transparent Python fallback, so
+  measuring is cheaper than reasoning about performance or data in your head.
+  For standalone `.mojo` experiments or kernels, run `mojo` in `shell`. Use
+  Python/Mojo in our Mojo env for real work: parsing, counting, benchmarking,
+  simulating, and checking hypotheses against data.
 - `navigate` for LSP definition/references/diagnostics/format/fix_all/rename
   when a language server is installed.
 - `check` for syntax, optional format/fix/typecheck; `verify` for the
@@ -62,8 +65,8 @@ def model_family(model: str) -> str:
         return "grok"
     if leaf.startswith("deepseek"):
         return "deepseek"
-    if "codex" in leaf or leaf.startswith(
-        ("gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna")
+    if "codex" in leaf or "astra" in leaf or leaf.startswith(
+        ("gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-6")
     ):
         return "codex"
     return "neutral"

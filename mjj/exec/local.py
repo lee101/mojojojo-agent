@@ -74,6 +74,8 @@ class _CappedText(io.TextIOBase):
 @contextlib.contextmanager
 def _deadline(seconds: float):
     """Interrupt Python in the current interpreter and restore prior alarms."""
+    if seconds <= 0:
+        raise _ExecutionTimedOut()
     deadline = time.monotonic() + seconds
 
     def expired(*_args):
@@ -203,13 +205,19 @@ def run_accelerated(
     workdir = Path.cwd() if cwd is None else Path(cwd)
     try:
         tree = ast.parse(code)
-        names = acceleratable_functions(tree)
-        if not names:
-            result = run_inproc(code, timeout=timeout, cwd=workdir)
-            result.path = "accelerated"
-            result.requested_path = "accelerated"
-            result.fallback = "no function matched the conservative accelerator subset"
-            return result
+    except SyntaxError:
+        result = run_inproc(code, timeout=timeout, cwd=workdir)
+        result.requested_path = "accelerated"
+        return result
+
+    names = acceleratable_functions(tree)
+    if not names:
+        result = run_inproc(code, timeout=timeout, cwd=workdir)
+        result.requested_path = "accelerated"
+        result.fallback = "no function matched the conservative accelerator subset"
+        return result
+
+    try:
         _configure_mojo_environment()
         mojosub = _load_mojosub()
     except Exception as exc:
@@ -219,9 +227,14 @@ def run_accelerated(
         return result
 
     wrappers = []
+    jit_errors: list[str] = []
 
     def accelerate(fn):
-        wrapped = mojosub.jit(fn, mode="tiered", source=code)
+        try:
+            wrapped = mojosub.jit(fn, mode="tiered", source=code)
+        except Exception as exc:
+            jit_errors.append(f"{getattr(fn, '__name__', 'fn')}: {type(exc).__name__}: {exc}")
+            return fn
         wrappers.append(wrapped)
         return wrapped
 
@@ -249,40 +262,85 @@ def run_accelerated(
         int(getattr(getattr(wrapper, "stats", None), "compiles", 0))
         for wrapper in wrappers
     )
+    cache_hits = sum(
+        int(getattr(getattr(wrapper, "stats", None), "cache_hits", 0))
+        for wrapper in wrappers
+    )
+    verify_failures = sum(
+        int(getattr(getattr(wrapper, "stats", None), "verify_failures", 0))
+        for wrapper in wrappers
+    )
+    last_errors = [
+        str(err)
+        for wrapper in wrappers
+        if (err := getattr(getattr(wrapper, "stats", None), "last_error", None))
+    ]
     queued = sum(
         len(getattr(wrapper, "_pending", ())) for wrapper in wrappers
     )
-    result.path = "accelerated"
+    result.path = "accelerated" if wrappers else "inproc"
+    if not wrappers:
+        result.requested_path = "accelerated"
     result.native = native_calls > 0
     result.tier = (
         "mixed" if native_calls and python_calls
         else "native" if native_calls
         else "interpreted"
     )
-    result.detail.update({
+    detail = {
         "accelerated": names,
         "python_calls": python_calls,
         "native_calls": native_calls,
         "compiles": compiles,
+        "cache_hits": cache_hits,
         "compile_queued": queued,
-    })
+    }
+    if verify_failures:
+        detail["verify_failures"] = verify_failures
+    if last_errors:
+        detail["last_error"] = last_errors[-1]
+    if jit_errors:
+        detail["jit_errors"] = jit_errors
+        result.fallback = "; ".join(jit_errors)
+    result.detail.update(detail)
     return result
+
+
+def _is_valid_mojosub(module) -> bool:
+    return (
+        module is not None
+        and getattr(module, "__file__", None) is not None
+        and callable(getattr(module, "jit", None))
+    )
 
 
 def _load_mojosub():
     """Import mojosub lazily, including an adjacent development checkout."""
+    original: Exception | None = None
     try:
-        return importlib.import_module("mojosub")
-    except ImportError as original:
-        configured = os.environ.get("MJJ_MOJOSUB_PATH")
-        adjacent = Path(__file__).resolve().parents[3] / "mojosub"
-        candidate = Path(configured).expanduser() if configured else adjacent
-        if not (candidate / "mojosub" / "__init__.py").is_file():
+        module = importlib.import_module("mojosub")
+        if _is_valid_mojosub(module):
+            return module
+        # Drop namespace packages shadowed by a parent working directory.
+        sys.modules.pop("mojosub", None)
+    except ImportError as exc:
+        original = exc
+
+    configured = os.environ.get("MJJ_MOJOSUB_PATH")
+    adjacent = Path(__file__).resolve().parents[3] / "mojosub"
+    candidate = Path(configured).expanduser() if configured else adjacent
+    if not (candidate / "mojosub" / "__init__.py").is_file():
+        if original is not None:
             raise original
-        value = str(candidate)
-        if value not in sys.path:
-            sys.path.insert(0, value)
-        return importlib.import_module("mojosub")
+        raise ImportError(f"mojosub package not found at {candidate}")
+    value = str(candidate)
+    if value not in sys.path:
+        sys.path.insert(0, value)
+    importlib.invalidate_caches()
+    module = importlib.import_module("mojosub")
+    if not _is_valid_mojosub(module):
+        raise ImportError(f"imported mojosub from {candidate} does not expose jit()")
+    return module
 
 
 def _configure_mojo_environment() -> Path | None:
@@ -295,27 +353,31 @@ def _configure_mojo_environment() -> Path | None:
             found = shutil.which(argv[0])
             if found:
                 binary = Path(found).resolve()
+            elif Path(argv[0]).expanduser().is_file():
+                binary = Path(argv[0]).expanduser().resolve()
     if binary is None:
         found = shutil.which("mojo")
         if found:
             binary = Path(found).resolve()
     if binary is None:
+        project_candidates: list[Path] = []
         project_value = os.environ.get("MOJOSUB_PIXI_PROJECT")
-        project = (
-            Path(project_value).expanduser()
-            if project_value
-            else Path(__file__).resolve().parents[3] / "mojosub"
-        )
-        candidates = (
-            project / ".pixi" / "envs" / "default" / "bin" / "mojo",
-            project / ".pixi" / "envs" / "default" / "Scripts" / "mojo.exe",
-            project / ".pixi" / "envs" / "default" / "Library" / "bin" / "mojo.exe",
-        )
-        candidate = next((path for path in candidates if path.is_file()), None)
-        if candidate is not None:
-            binary = candidate.resolve()
-            os.environ.setdefault("MOJOSUB_PIXI_PROJECT", str(project))
-            os.environ.setdefault("MOJOSUB_MOJO", str(binary))
+        if project_value:
+            project_candidates.append(Path(project_value).expanduser())
+        project_candidates.append(Path(__file__).resolve().parents[2])
+        project_candidates.append(Path(__file__).resolve().parents[3] / "mojosub")
+        for project in project_candidates:
+            candidates = (
+                project / ".pixi" / "envs" / "default" / "bin" / "mojo",
+                project / ".pixi" / "envs" / "default" / "Scripts" / "mojo.exe",
+                project / ".pixi" / "envs" / "default" / "Library" / "bin" / "mojo.exe",
+            )
+            candidate = next((path for path in candidates if path.is_file()), None)
+            if candidate is not None:
+                binary = candidate.resolve()
+                os.environ.setdefault("MOJOSUB_PIXI_PROJECT", str(project))
+                os.environ.setdefault("MOJOSUB_MOJO", str(binary))
+                break
     if binary is not None:
         # Mojo's binary lives at <env>/bin/mojo, while MODULAR_HOME is the Max
         # package root at <env>/share/max. Pointing at <env> itself starts the

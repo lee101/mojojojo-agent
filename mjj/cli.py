@@ -242,9 +242,14 @@ def _exec_prompt(positional: str | None, max_stdin_chars: int = 1_048_576) -> st
 
 def cmd_repl(args) -> int:
     if sys.stdout.isatty():
+        from .theme import style
+
         print(
-            f"\x1b[2m◆ starting mjj · {args.provider}/{args.model}"
-            " · loading project context…\x1b[0m",
+            style(
+                f"◆ starting mjj · {args.provider}/{args.model}"
+                " · loading project context…",
+                "muted",
+            ),
             flush=True,
         )
     try:

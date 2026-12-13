@@ -134,9 +134,15 @@ def is_pure(tree: ast.AST) -> bool:
             root = (node.module or "").split(".", 1)[0]
             if node.level or root not in _PURE_MODULES:
                 return False
+            for alias in node.names:
+                if alias.name == "*":
+                    return False
+                imported_roots.add(alias.asname or alias.name)
         elif isinstance(node, ast.Name) and node.id in _DANGEROUS_NAMES:
             return False
         elif isinstance(node, ast.Attribute):
+            if node.attr.startswith("__") and node.attr.endswith("__"):
+                return False
             root = _attribute_root(node)
             if root in _DANGEROUS_ROOTS:
                 return False
@@ -179,8 +185,14 @@ def acceleratable_functions(tree: ast.AST | str) -> list[str]:
 
 
 def _acceleratable(node: ast.FunctionDef, definitions: set[str]) -> bool:
-    if node.decorator_list or not any(
-        isinstance(child, (ast.For, ast.While)) for child in ast.walk(node)
+    if (
+        node.decorator_list
+        or node.args.vararg is not None
+        or node.args.kwarg is not None
+        or node.args.kwonlyargs
+        or not any(
+            isinstance(child, (ast.For, ast.While)) for child in ast.walk(node)
+        )
     ):
         return False
     for child in ast.walk(node):

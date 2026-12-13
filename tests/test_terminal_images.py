@@ -131,3 +131,114 @@ def test_auto_mode_writes_nothing_when_output_is_redirected(tmp_path) -> None:
 
     assert not result.ok and result.protocol == "off"
     assert out.getvalue() == ""
+
+
+def test_iterm2_protocol_detection_and_tmux_safe_fallback(tmp_path) -> None:
+    assert (
+        terminal_images.terminal_image_protocol(
+            environ={"TERM": "xterm-256color", "TERM_PROGRAM": "iTerm.app"},
+            is_tty=True,
+        )
+        == "iterm2"
+    )
+    assert (
+        terminal_images.terminal_image_protocol(
+            environ={"TERM": "xterm-256color", "TERM_PROGRAM": "WezTerm"},
+            is_tty=True,
+        )
+        == "iterm2"
+    )
+    assert (
+        terminal_images.terminal_image_protocol(
+            environ={
+                "TERM": "tmux-256color",
+                "TERM_PROGRAM": "iTerm.app",
+                "TMUX": "/tmp/tmux-1000/default,1,0",
+            },
+            is_tty=True,
+        )
+        == "ansi"
+    )
+
+    path = tmp_path / "badge.png"
+    Image.new("RGB", (8, 4), "navy").save(path)
+    out = io.StringIO()
+    result = terminal_images.render_terminal_image(
+        path,
+        out=out,
+        environ={"MJJ_IMAGE_PROTOCOL": "iterm2"},
+        is_tty=True,
+    )
+    assert result.ok and result.protocol == "iterm2"
+    rendered = out.getvalue()
+    assert "\x1b]1337;File=" in rendered and "inline=1" in rendered
+
+    tmux_out = io.StringIO()
+    tmux_result = terminal_images.render_terminal_image(
+        path,
+        out=tmux_out,
+        environ={"MJJ_IMAGE_PROTOCOL": "iterm2", "TMUX": "1"},
+        is_tty=True,
+    )
+    assert tmux_result.ok and tmux_result.protocol == "ansi"
+    assert "iTerm2 failed" in tmux_result.detail
+    assert "▀" in tmux_out.getvalue()
+
+
+def test_sixel_detection_and_fallback_to_ansi(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(
+        terminal_images.shutil,
+        "which",
+        lambda name: "/usr/bin/img2sixel" if name == "img2sixel" else None,
+    )
+    assert (
+        terminal_images.terminal_image_protocol(
+            environ={"TERM": "xterm-256color", "TERM_PROGRAM": "foot"},
+            is_tty=True,
+        )
+        == "sixel"
+    )
+
+    path = tmp_path / "shot.png"
+    Image.new("RGB", (8, 4), "teal").save(path)
+    out = io.StringIO()
+    # StringIO has no fileno(), so sixel degrades cleanly to ANSI halfblock.
+    result = terminal_images.render_terminal_image(
+        path,
+        out=out,
+        environ={"MJJ_IMAGE_PROTOCOL": "sixel"},
+        is_tty=True,
+    )
+    assert result.ok and result.protocol == "ansi"
+    assert "Sixel failed" in result.detail
+    assert "▀" in out.getvalue()
+
+
+def test_no_color_disables_auto_terminal_images_and_rgba_renders_cleanly(tmp_path) -> None:
+    assert (
+        terminal_images.terminal_image_protocol(
+            environ={"TERM": "xterm-256color", "NO_COLOR": "1"},
+            is_tty=True,
+        )
+        == "off"
+    )
+
+    rgba_path = tmp_path / "transparent.png"
+    Image.new("RGBA", (10, 6), (255, 0, 0, 128)).save(rgba_path)
+    out = io.StringIO()
+    result = terminal_images.render_terminal_image(
+        rgba_path,
+        out=out,
+        environ={"MJJ_IMAGE_PROTOCOL": "ansi"},
+        is_tty=True,
+    )
+    assert result.ok and result.protocol == "ansi"
+    assert "▀" in out.getvalue()
+
+    info = terminal_images.inspect_image(rgba_path)
+    caption = terminal_images.format_image_caption(
+        info, name="ui/transparent.png", protocol="ansi"
+    )
+    assert "ui/transparent.png" in caption
+    assert "10×6" in caption
+    assert "ansi" in caption

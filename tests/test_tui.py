@@ -1073,3 +1073,86 @@ def test_ctrl_r_search_mode_restores_draft_and_accepts_selection(
     buffer.complete_state = None
     app._accept_history_search(event)
     assert buffer.text == "git status"
+
+
+def test_markdown_line_styling_and_no_color_rendering(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    from mjj.tui import _format_markdown_line
+
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    monkeypatch.setenv("TERM", "xterm-256color")
+
+    opened, in_code = _format_markdown_line("```python", False)
+    assert in_code is True and "code · python" in opened
+    code_line, in_code = _format_markdown_line("x = 1", in_code)
+    assert in_code is True and "│" in code_line and "x = 1" in code_line
+    closed, in_code = _format_markdown_line("```", in_code)
+    assert in_code is False and "└─ code" in closed
+
+    heading, _ = _format_markdown_line("## Summary", False)
+    assert "\x1b[" in heading and "Summary" in heading
+
+    monkeypatch.setenv("NO_COLOR", "1")
+    plain_heading, _ = _format_markdown_line("## Summary", False)
+    assert plain_heading == "## Summary"
+    plain_inline, _ = _format_markdown_line("run `pytest` **now**", False)
+    assert plain_inline == "run pytest now"
+    assert "\x1b[" not in plain_inline
+
+    monkeypatch.setenv("MJJ_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(
+        "mjj.tui.print_formatted_text",
+        lambda value, end="\n": print(getattr(value, "value", str(value)), end=end),
+    )
+    app = InteractiveApp(
+        Agent(registry=Registry(), cwd=tmp_path, instructions="test"), _args()
+    )
+    app._render(
+        iter(
+            [
+                Step("tool_call", name="check", text="{}"),
+                Step("tool_result", name="check", text="all ok", meta={"ok": True}),
+                Step("text", text="All **done**.\n"),
+            ]
+        )
+    )
+    out = capsys.readouterr().out
+    assert "\x1b[" not in out
+    assert "✓ all ok" in out
+    assert "All done." in out
+
+
+def test_tool_image_event_prints_caption_and_fallback_detail(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    monkeypatch.setenv("MJJ_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("NO_COLOR", "1")
+    source = tmp_path / "shot.png"
+    Image.new("RGB", (8, 8), "green").save(source)
+    app = InteractiveApp(
+        Agent(registry=Registry(), cwd=tmp_path, instructions="test"), _args()
+    )
+    monkeypatch.setattr(
+        "mjj.tui.print_formatted_text",
+        lambda value, end="\n": print(getattr(value, "value", str(value)), end=end),
+    )
+    monkeypatch.setattr(
+        "mjj.tui.render_terminal_image",
+        lambda _path: SimpleNamespace(ok=False, protocol="off", detail="disabled"),
+    )
+
+    app._render(
+        iter(
+            [
+                Step(
+                    "tool_result",
+                    name="display_image",
+                    text="shot.png · 8×8 · PNG",
+                    meta={"ok": True, "terminal_image": "shot.png"},
+                )
+            ]
+        )
+    )
+    out = capsys.readouterr().out
+    assert "shot.png · 8×8 · PNG · disabled" in out

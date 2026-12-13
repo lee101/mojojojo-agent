@@ -257,3 +257,207 @@ def test_public_execute_api(tmp_path, monkeypatch):
     monkeypatch.setenv("MJJ_EXEC", "inproc")
     result = execute("print(__name__)", cwd=tmp_path)
     assert result.ok and result.stdout == "__main__\n"
+
+
+def test_accelerated_native_and_cache_hit_reporting(tmp_path, monkeypatch):
+    class Stats:
+        python_calls = 0
+        mojo_calls = 3
+        compiles = 1
+        cache_hits = 2
+        verify_failures = 0
+        last_error = None
+
+    class Wrapped:
+        _pending = set()
+        stats = Stats()
+
+        def __init__(self, fn):
+            self.fn = fn
+
+        def __call__(self, *args):
+            return self.fn(*args)
+
+    class FakeMojosub:
+        @staticmethod
+        def jit(fn, **_kwargs):
+            return Wrapped(fn)
+
+    monkeypatch.setattr(local, "_load_mojosub", lambda: FakeMojosub)
+    monkeypatch.setattr(local, "_configure_mojo_environment", lambda: None)
+    code = (
+        "def total(n: int) -> int:\n"
+        "    out = 0\n"
+        "    for i in range(n):\n"
+        "        out += i\n"
+        "    return out\n"
+        "print(total(10))\n"
+    )
+    result = local.run_accelerated(code, cwd=tmp_path)
+    assert result.ok and result.stdout == "45\n"
+    assert result.path == "accelerated"
+    assert result.native is True
+    assert result.tier == "native"
+    assert result.detail["native_calls"] == 3
+    assert result.detail["compiles"] == 1
+    assert result.detail["cache_hits"] == 2
+    assert result.fallback == ""
+
+
+def test_accelerated_mixed_tier_and_verify_error_metadata(tmp_path, monkeypatch):
+    class Stats:
+        python_calls = 1
+        mojo_calls = 2
+        compiles = 1
+        cache_hits = 0
+        verify_failures = 1
+        last_error = "mismatch at element 0"
+
+    class Wrapped:
+        _pending = set()
+        stats = Stats()
+
+        def __init__(self, fn):
+            self.fn = fn
+
+        def __call__(self, *args):
+            return self.fn(*args)
+
+    class FakeMojosub:
+        @staticmethod
+        def jit(fn, **_kwargs):
+            return Wrapped(fn)
+
+    monkeypatch.setattr(local, "_load_mojosub", lambda: FakeMojosub)
+    monkeypatch.setattr(local, "_configure_mojo_environment", lambda: None)
+    code = (
+        "def total(n: int) -> int:\n"
+        "    s = 0\n"
+        "    for i in range(n):\n"
+        "        s += i\n"
+        "    return s\n"
+        "print(total(5))\n"
+    )
+    result = local.run_accelerated(code, cwd=tmp_path)
+    assert result.ok and result.stdout == "10\n"
+    assert result.tier == "mixed" and result.native is True
+    assert result.detail["verify_failures"] == 1
+    assert result.detail["last_error"] == "mismatch at element 0"
+
+
+def test_accelerated_jit_decorator_failure_falls_back_to_python(tmp_path, monkeypatch):
+    class BrokenMojosub:
+        @staticmethod
+        def jit(_fn, **_kwargs):
+            raise RuntimeError("unsupported signature")
+
+    monkeypatch.setattr(local, "_load_mojosub", lambda: BrokenMojosub)
+    monkeypatch.setattr(local, "_configure_mojo_environment", lambda: None)
+    code = (
+        "def total(n: int) -> int:\n"
+        "    out = 0\n"
+        "    for i in range(n):\n"
+        "        out += i\n"
+        "    return out\n"
+        "print(total(6))\n"
+    )
+    result = local.run_accelerated(code, cwd=tmp_path)
+    assert result.ok and result.stdout == "15\n"
+    assert result.path == "inproc"
+    assert result.requested_path == "accelerated"
+    assert "unsupported signature" in result.fallback
+    assert result.detail["jit_errors"]
+
+
+def test_accelerated_syntax_error_reports_traceback_not_mojosub_error(tmp_path):
+    result = local.run_accelerated("def broken(:\n    pass\n", cwd=tmp_path)
+    assert not result.ok and result.exit_code == 1
+    assert "SyntaxError" in result.stderr
+    assert "mojosub unavailable" not in result.fallback
+
+
+def test_accelerated_unsupported_subset_falls_back_cleanly(tmp_path):
+    code = (
+        "def greet(name: str) -> str:\n"
+        "    return 'hi ' + name\n"
+        "print(greet('mjj'))\n"
+    )
+    result = local.run_accelerated(code, cwd=tmp_path)
+    assert result.ok and result.stdout == "hi mjj\n"
+    assert result.path == "inproc"
+    assert result.requested_path == "accelerated"
+    assert "conservative accelerator subset" in result.fallback
+
+
+def test_load_mojosub_recovers_from_shadowed_namespace_package(tmp_path, monkeypatch):
+    import sys
+    import types
+
+    fake_root = tmp_path / "mojosub_checkout"
+    pkg = fake_root / "mojosub"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("def jit(fn, **kw): return fn\n", encoding="utf-8")
+
+    namespace_mod = types.ModuleType("mojosub")
+    namespace_mod.__file__ = None
+    monkeypatch.setitem(sys.modules, "mojosub", namespace_mod)
+    monkeypatch.setenv("MJJ_MOJOSUB_PATH", str(fake_root))
+    monkeypatch.setattr(sys, "path", list(sys.path))
+
+    loaded = local._load_mojosub()
+    assert callable(loaded.jit)
+    assert Path(loaded.__file__).resolve() == (pkg / "__init__.py").resolve()
+
+
+def test_inproc_stdout_stderr_exit_code_and_nonpositive_timeout(tmp_path):
+    res_zero = local.run_inproc(
+        "import sys\nprint('out')\nprint('err', file=sys.stderr)\nsys.exit(0)\n",
+        cwd=tmp_path,
+    )
+    assert res_zero.ok and res_zero.exit_code == 0
+    assert res_zero.stdout == "out\n" and res_zero.stderr == "err\n"
+
+    res_code = local.run_inproc("import sys\nsys.exit(7)\n", cwd=tmp_path)
+    assert not res_code.ok and res_code.exit_code == 7
+
+    res_msg = local.run_inproc("import sys\nsys.exit('stop now')\n", cwd=tmp_path)
+    assert not res_msg.ok and res_msg.exit_code == 1
+    assert "stop now" in res_msg.stderr
+
+    res_timeout = local.run_inproc("print('never')", timeout=0, cwd=tmp_path)
+    assert res_timeout.timed_out and res_timeout.exit_code == 124
+
+
+def test_policy_handles_from_imports_dunders_and_varargs():
+    assert policy.choose_path("from math import sqrt\nprint(sqrt(9))") == "inproc"
+    assert policy.choose_path("from math import *\nprint(sqrt(9))") == "sandbox"
+    assert policy.choose_path("print(().__class__)") == "sandbox"
+    vararg_fn = (
+        "def total(*xs):\n"
+        "    s = 0\n"
+        "    for x in xs:\n"
+        "        s += x\n"
+        "    return s\n"
+    )
+    assert policy.acceleratable_functions(vararg_fn) == []
+
+
+def test_real_mojosub_integration_executes_numeric_loop(tmp_path):
+    try:
+        local._load_mojosub()
+    except ImportError:
+        pytest.skip("mojosub is not installed in this environment")
+    code = (
+        "def sum_sq(n: int) -> int:\n"
+        "    acc = 0\n"
+        "    for i in range(n):\n"
+        "        acc += i * i\n"
+        "    return acc\n"
+        "print(sum_sq(10))\n"
+    )
+    result = local.run_accelerated(code, timeout=5.0, cwd=tmp_path)
+    assert result.ok
+    assert result.stdout == "285\n"
+    assert result.stderr == ""
+    assert result.path == "accelerated"
+    assert "sum_sq" in result.detail["accelerated"]

@@ -155,6 +155,14 @@ from .session import (
     resume,
 )
 from .terminal_images import render_terminal_image, terminal_image_protocol
+from .theme import (
+    color_enabled,
+    format_diff,
+    live_prompt_html,
+    prompt_html,
+    prompt_toolkit_style_dict,
+    style,
+)
 from .tools import build_registry
 
 
@@ -784,6 +792,8 @@ class InteractiveApp:
             prompt_io["input"] = DummyInput()
         if not sys.stdout.isatty():
             prompt_io["output"] = DummyOutput()
+        if RICH_TUI:
+            prompt_io["style"] = Style.from_dict(prompt_toolkit_style_dict())
         self.session = PromptSession(
             history=history,
             completer=WorkspaceCompleter(
@@ -1001,8 +1011,9 @@ class InteractiveApp:
             if self._turn_active
             else "Enter send · / commands · Ctrl+R history"
         )
+        brand = "<ansicyan><b>mjj</b></ansicyan>" if color_enabled() else "<b>mjj</b>"
         return HTML(
-            " <b>mjj</b> · "
+            f" {brand} · "
             f"{html.escape(cwd)} · model <b>{html.escape(self.agent.client.model)}</b>"
             f" · reasoning <b>{html.escape(self.agent.client.effort)}</b>"
             f" · provider {html.escape(self.provider)}{auto}{goal_label}{plan_label}{images}{queue}\n"
@@ -1016,23 +1027,17 @@ class InteractiveApp:
 
     def _live_prompt(self):
         """Keep live-turn controls above an input row anchored at the bottom."""
-        queued = len(self.pending_prompts)
-        queue = f" · {queued} queued" if queued else ""
-        return HTML(
-            "<ansicyan>↪</ansicyan> <ansigray>steer · Enter send · Tab queue"
-            f" · Ctrl+T details{queue}</ansigray>\n"
-            "<ansicyan>›</ansicyan> "
-        )
+        return HTML(live_prompt_html(len(self.pending_prompts)))
 
     def run(self) -> int:
         self._welcome()
         while not self.done:
             try:
-                line = self.session.prompt(HTML("<ansicyan>›</ansicyan> ")).strip()
+                line = self.session.prompt(HTML(prompt_html())).strip()
             except EOFError:
                 break
             except KeyboardInterrupt:
-                print_formatted_text(ANSI("\x1b[2m(interrupted input)\x1b[0m"))
+                print_formatted_text(ANSI(style("(interrupted input)", "muted")))
                 continue
             if not line:
                 continue
@@ -1051,33 +1056,35 @@ class InteractiveApp:
             if RICH_TUI
             else "/reasoning changes effort"
         )
+        bar = style("│", "border")
         print_formatted_text(
             ANSI(
-                "\x1b[38;5;45m╭─ mjj\x1b[0m  coding agent\n"
-                f"\x1b[38;5;45m│\x1b[0m  model {self.agent.client.model}"
-                f"  ·  reasoning {self.agent.client.effort}"
+                f"{style('╭─ mjj', 'accent_bold')}  {style('coding agent', 'muted')}\n"
+                f"{bar}  model {style(self.agent.client.model, 'bold')}"
+                f"  ·  reasoning {style(self.agent.client.effort, 'bold')}"
                 f"  ·  provider {self.provider}\n"
-                f"\x1b[38;5;45m│\x1b[0m  Enter sends · / opens commands · "
-                f"{input_hint}\n"
-                f"\x1b[38;5;45m╰─\x1b[0m  while working: Enter steers now · "
-                "Tab queues next · Ctrl+T shows full tool output · /tips"
+                f"{bar}  {style(f'Enter sends · / opens commands · {input_hint}', 'muted')}\n"
+                f"{style('╰─', 'border')}  {style('while working: Enter steers now · Tab queues next · Ctrl+T shows full tool output · /tips', 'muted')}"
             )
         )
         if not RICH_TUI:
             print(
-                "\x1b[2mstdlib composer · completion and hotkeys unavailable; "
-                "unset MJJ_TUI=basic or reinstall mojojojo-agent\x1b[0m"
+                style(
+                    "stdlib composer · completion and hotkeys unavailable; "
+                    "unset MJJ_TUI=basic or reinstall mojojojo-agent",
+                    "muted",
+                )
             )
         warnings = self.agent.registry.warnings
         if self.history_warning:
             print_formatted_text(
-                ANSI(f"\x1b[33mwarning: {self.history_warning}\x1b[0m")
+                ANSI(style(f"warning: {self.history_warning}", "warn"))
             )
         for warning in warnings[:5]:
-            print_formatted_text(ANSI(f"\x1b[33mwarning: {warning}\x1b[0m"))
+            print_formatted_text(ANSI(style(f"warning: {warning}", "warn")))
         if len(warnings) > 5:
             print_formatted_text(
-                ANSI(f"\x1b[33m… {len(warnings) - 5} more warnings; /mcp\x1b[0m")
+                ANSI(style(f"… {len(warnings) - 5} more warnings; /mcp", "warn"))
             )
 
     def turn(self, text: str) -> None:
@@ -1090,15 +1097,25 @@ class InteractiveApp:
             if not first_prompt:
                 print_formatted_text(
                     ANSI(
-                        f"\x1b[38;5;45m⇥ starting queued follow-up"
-                        f" · {len(prompts)} still queued\x1b[0m"
+                        style(
+                            f"⇥ starting queued follow-up · {len(prompts)} still queued",
+                            "accent",
+                        )
                     )
                 )
             first_prompt = False
             self.activity.clear()
+            if prompt_images:
+                captions = ", ".join(img.summary() for img in prompt_images)
+                print_formatted_text(
+                    ANSI(style(f"  📎 {len(prompt_images)} image(s): {captions}", "muted"))
+                )
             print_formatted_text(
                 ANSI(
-                    "\x1b[2mworking · Enter steers · Tab queues · Ctrl+T details\x1b[0m"
+                    style(
+                        "working · Enter steers · Tab queues · Ctrl+T details",
+                        "muted",
+                    )
                 )
             )
             try:
@@ -1114,7 +1131,7 @@ class InteractiveApp:
                 else:
                     self._render(steps)
             except KeyboardInterrupt:
-                print_formatted_text(ANSI("\x1b[33m■ interrupted\x1b[0m"))
+                print_formatted_text(ANSI(style("■ interrupted", "warn")))
             if self.pending_prompts:
                 prompts.extend((queued, ()) for queued in self.pending_prompts)
                 self.pending_prompts.clear()
@@ -1152,15 +1169,17 @@ class InteractiveApp:
             self.pending_prompts.append(text)
             print_formatted_text(
                 ANSI(
-                    f"\x1b[38;5;45m  ⇥ follow-up queued "
-                    f"({len(self.pending_prompts)})\x1b[0m"
+                    style(
+                        f"  ⇥ follow-up queued ({len(self.pending_prompts)})",
+                        "accent",
+                    )
                 )
             )
             return True
         accepted = self.agent.steer(text)
         message = "  ↪ steering sent" if accepted else "  steering queue full"
-        color = "\x1b[38;5;45m" if accepted else "\x1b[31m"
-        print_formatted_text(ANSI(f"{color}{message}\x1b[0m"))
+        role = "accent" if accepted else "error"
+        print_formatted_text(ANSI(style(message, role)))
         return accepted
 
     def _render(self, steps) -> None:
@@ -1194,7 +1213,7 @@ class InteractiveApp:
             if text_needs_newline:
                 print()
             if code_block:
-                print_formatted_text(ANSI("\x1b[2m  └─ code\x1b[0m"))
+                print_formatted_text(ANSI(style("  └─ code", "border")))
                 code_block = False
             text_open = False
             text_needs_newline = False
@@ -1206,7 +1225,7 @@ class InteractiveApp:
             # Reasoning deltas do not reliably end with a newline. Close the
             # block explicitly so the final answer can never run into it.
             print()
-            print_formatted_text(ANSI("\x1b[0m\x1b[2m  └─ end reasoning\x1b[0m"))
+            print_formatted_text(ANSI(style("  └─ end reasoning", "muted")))
             reasoning_open = False
 
         def refresh_toolbar() -> None:
@@ -1224,7 +1243,7 @@ class InteractiveApp:
                 if text_open:
                     close_text()
                 if not reasoning_open:
-                    print_formatted_text(ANSI("\x1b[2m  ┌─ reasoning\x1b[0m"))
+                    print_formatted_text(ANSI(style("  ┌─ reasoning", "muted")))
                     reasoning_open = True
                 print(step.text, end="", flush=True)
             elif step.kind == "text":
@@ -1237,38 +1256,42 @@ class InteractiveApp:
                 close_text()
                 if step.name != "skill" or self.transcript_expanded:
                     label = _tool_label(step)
-                    print_formatted_text(ANSI(f"\x1b[2m  {label}\x1b[0m"))
+                    print_formatted_text(
+                        ANSI(f"  {style('▸', 'accent')} {style(label, 'muted')}")
+                    )
             elif step.kind == "tool_result":
                 close_reasoning()
                 close_text()
                 if step.name == "skill" and not self.transcript_expanded:
                     continue
                 if not step.meta.get("ok", True):
-                    print_formatted_text(ANSI(f"\x1b[31m    {step.text}\x1b[0m"))
+                    print_formatted_text(ANSI(style(f"    ✗ {step.text}", "error")))
                 elif step.meta.get("terminal_image"):
                     self._render_image_event(step)
                 elif self.transcript_expanded:
                     print(step.text or "(no output)")
                 elif step.name == "update_plan":
                     summary = _plan_summary(step)
-                    print_formatted_text(ANSI(f"\x1b[2m    ✓ {summary}\x1b[0m"))
+                    print_formatted_text(ANSI(style(f"    ✓ {summary}", "success")))
                 elif step.name in {"apply_patch", "checkpoint"}:
                     summary = _edit_summary(step.text)
-                    print_formatted_text(ANSI(f"\x1b[2m    ✓ {summary}\x1b[0m"))
+                    print_formatted_text(ANSI(style(f"    ✓ {summary}", "success")))
                 elif step.name == "check":
                     summary = _compact_result(step.text)
-                    print_formatted_text(ANSI(f"\x1b[2m    ✓ {summary}\x1b[0m"))
+                    print_formatted_text(ANSI(style(f"    ✓ {summary}", "success")))
                 else:
                     preview = _result_preview(step.text)
                     if preview:
-                        print_formatted_text(ANSI(f"\x1b[2m{preview}\x1b[0m"))
+                        print_formatted_text(ANSI(style(preview, "muted")))
             elif step.kind == "autonomous":
                 close_reasoning()
                 close_text()
                 print_formatted_text(
                     ANSI(
-                        f"\x1b[38;5;45m  ↻ autonomous continuation "
-                        f"{step.meta.get('turn', 0)}\x1b[0m"
+                        style(
+                            f"  ↻ autonomous continuation {step.meta.get('turn', 0)}",
+                            "accent",
+                        )
                     )
                 )
             elif step.kind == "status":
@@ -1281,7 +1304,7 @@ class InteractiveApp:
                     )
                 else:
                     detail = step.text
-                print_formatted_text(ANSI(f"\x1b[33m  ↻ {detail}\x1b[0m"))
+                print_formatted_text(ANSI(style(f"  ↻ {detail}", "warn")))
             elif step.kind == "usage":
                 last_usage = step
                 refresh_toolbar()
@@ -1293,17 +1316,17 @@ class InteractiveApp:
                 turn = step.meta.get("turn", 0)
                 suffix = f" · continuation {turn}" if turn else ""
                 print_formatted_text(
-                    ANSI(f"\x1b[38;5;45m  ◎ goal {status}{suffix}\x1b[0m")
+                    ANSI(style(f"  ◎ goal {status}{suffix}", "accent"))
                 )
             elif step.kind == "steering":
                 close_reasoning()
                 close_text()
-                print_formatted_text(ANSI("\x1b[38;5;45m  ↪ steering applied\x1b[0m"))
+                print_formatted_text(ANSI(style("  ↪ steering applied", "accent")))
             elif step.kind == "error":
                 failed = True
                 close_reasoning()
                 close_text()
-                print_formatted_text(ANSI(f"\x1b[31merror: {step.text}\x1b[0m"))
+                print_formatted_text(ANSI(style(f"error: {step.text}", "error")))
             refresh_toolbar()
         close_reasoning()
         close_text()
@@ -1313,12 +1336,12 @@ class InteractiveApp:
                 detail = (
                     f" · {last_usage.meta.get('seconds', 0):g}s · {last_usage.text}"
                 )
-            print_formatted_text(ANSI(f"\x1b[2mready{detail}\x1b[0m"))
+            print_formatted_text(ANSI(style(f"ready{detail}", "muted")))
 
     def _show_activity(self) -> None:
         state = "full" if self.transcript_expanded else "compact"
         print_formatted_text(
-            ANSI(f"\x1b[38;5;45m── tool transcript · {state} ──\x1b[0m")
+            ANSI(style(f"── tool transcript · {state} ──", "accent"))
         )
         if not self.activity:
             print("  no tool activity yet")
@@ -1724,8 +1747,10 @@ class InteractiveApp:
             result = self.agent.registry.dispatch(
                 "shell", json.dumps({"command": command}), self.agent.ctx
             )
-            print(f"--- {label} ---")
-            print(result.output or "(none)")
+            print_formatted_text(ANSI(style(f"--- {label} ---", "accent")))
+            body = result.output or "(none)"
+            rendered = format_diff(body) if label != "status" else body
+            print_formatted_text(ANSI(rendered))
 
     def _checkpoint(self, action: str, identifier: str) -> None:
         arguments = {"action": action}
@@ -1928,11 +1953,13 @@ class InteractiveApp:
         try:
             image = prepare_image(Path(self.agent.cwd) / value)
         except ImageInputError as exc:
-            print(f"image: {exc}")
+            print_formatted_text(ANSI(style(f"image: {exc}", "error")))
             return
         self.attachments.append(image)
-        print("attached", image.summary())
-        render_terminal_image(image.path)
+        print_formatted_text(ANSI(style(f"attached {image.summary()}", "success")))
+        result = render_terminal_image(image.path)
+        if result is not None and not result.ok and result.detail:
+            print_formatted_text(ANSI(style(f"  preview: {result.detail}", "muted")))
 
     def _preview(self, value: str) -> None:
         if not value:
@@ -1943,8 +1970,8 @@ class InteractiveApp:
         if not path.is_absolute():
             path = Path(self.agent.cwd) / path
         result = render_terminal_image(path)
-        if not result.ok:
-            print(f"preview: {result.detail}")
+        if result is not None and not result.ok:
+            print_formatted_text(ANSI(style(f"preview: {result.detail}", "muted")))
 
     def _render_image_event(self, step: Step) -> None:
         relative = str(step.meta.get("terminal_image") or "")
@@ -1952,13 +1979,17 @@ class InteractiveApp:
         try:
             path.relative_to(Path(self.agent.cwd).resolve())
         except ValueError:
-            print_formatted_text(ANSI("\x1b[31m    image path left workspace\x1b[0m"))
+            print_formatted_text(ANSI(style("    ✗ image path left workspace", "error")))
             return
         result = render_terminal_image(path)
-        if not result.ok:
+        if result is not None and not result.ok:
+            detail = getattr(result, "detail", "")
+            suffix = f" · {detail}" if detail else ""
             print_formatted_text(
-                ANSI(f"\x1b[2m    {step.text} · {result.detail}\x1b[0m")
+                ANSI(style(f"    {step.text}{suffix}", "muted"))
             )
+        elif step.text:
+            print_formatted_text(ANSI(style(f"    {step.text}", "muted")))
 
     def _login(self, provider: str) -> None:
         if provider in ("chatgpt", "device"):
@@ -2272,25 +2303,25 @@ def _format_markdown_line(line: str, in_code: bool) -> tuple[str, bool]:
     if fence:
         _marker, language = fence.groups()
         if in_code:
-            return "\x1b[2m  └─ code\x1b[0m", False
+            return style("  └─ code", "border"), False
         label = language.strip() or "text"
-        return f"\x1b[2m  ┌─ code · {label}\x1b[0m", True
+        return style(f"  ┌─ code · {label}", "border"), True
     if in_code:
-        return f"\x1b[38;5;252m{line}\x1b[0m", True
+        return f"{style('  │ ', 'border')}{line}", True
     styled = _INLINE_CODE.sub(
-        lambda match: f"\x1b[38;5;214m{match.group(1)}\x1b[0m", line
+        lambda match: style(match.group(1), "code"), line
     )
     styled = _BOLD.sub(
-        lambda match: f"\x1b[1;38;5;255m{match.group(1)}\x1b[0m", styled
+        lambda match: style(match.group(1), "bold"), styled
     )
     heading = re.match(r"^(\s{0,3}#{1,6})\s+(.+)$", styled)
     if heading:
-        return f"\x1b[1;38;5;45m{heading.group(1)} {heading.group(2)}\x1b[0m", False
+        return style(f"{heading.group(1)} {heading.group(2)}", "accent_bold"), False
     bullet = re.match(r"^(\s*)([-*]|\d+[.)])(\s+)(.*)$", styled)
     if bullet:
         return (
             (
-                f"{bullet.group(1)}\x1b[38;5;45m{bullet.group(2)}\x1b[0m"
+                f"{bullet.group(1)}{style(bullet.group(2), 'accent')}"
                 f"{bullet.group(3)}{bullet.group(4)}"
             ),
             False,

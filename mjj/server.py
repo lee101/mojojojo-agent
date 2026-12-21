@@ -395,7 +395,16 @@ class _WorkspaceTool:
             return False
 
 
-_HOSTED_DISABLED_TOOLS = ("delegate",)
+# Hosted runs are driven by untrusted users. The agent service runs as a privileged host account,
+# so any tool that spawns a process outside mojojail would hand that account (its home directory,
+# credentials, docker group and this process's own environment via /proc) to the user:
+#   shell   - argv validation is bypassed by `bash -c '...'` / `python3 -c '...'`
+#   verify  - runs an arbitrary `command` with shell=True, or the workspace's own test suite
+#   check   - runs compilers and `git diff` in the workspace (a user-written .git/config or
+#             filter/fsmonitor setting executes commands)
+#   commit  - runs git, which executes .git/hooks/* and config-defined programs
+# Python stays available through the `py` tool, which only ever runs inside mojojail.
+_HOSTED_DISABLED_TOOLS = ("delegate", "shell", "verify", "check", "commit")
 
 
 def _server_registry(workspace: Path) -> Registry:

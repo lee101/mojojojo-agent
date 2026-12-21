@@ -246,7 +246,7 @@ def test_hosted_registry_blocks_absolute_tool_access(server_env, monkeypatch):
         "shell", '{"command":["cat","/etc/passwd"]}', context
     )
     assert not read.ok and "workspace" in read.output
-    assert not shell.ok and "workspace" in shell.output
+    assert not shell.ok
     for command in (
         ["file", "-f/etc/passwd"],
         ["grep", "-rf/etc/passwd", "."],
@@ -256,7 +256,7 @@ def test_hosted_registry_blocks_absolute_tool_access(server_env, monkeypatch):
         attached = registry.dispatch(
             "shell", json.dumps({"command": command}), context
         )
-        assert not attached.ok and "workspace" in attached.output
+        assert not attached.ok
 
     def unavailable(code, timeout):
         raise local.BackendUnavailable("test jail missing")
@@ -269,7 +269,7 @@ def test_hosted_registry_blocks_absolute_tool_access(server_env, monkeypatch):
     background = registry.dispatch(
         "shell", '{"command":["echo","ok"],"background":true}', context
     )
-    assert not background.ok and "background" in background.output
+    assert not background.ok
 
     outside_navigation = registry.dispatch(
         "navigate", '{"action":"symbols","path":"/etc/passwd"}', context
@@ -602,3 +602,34 @@ def test_run_stops_once_its_reserved_budget_is_spent(tmp_path, monkeypatch):
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
+
+def test_hosted_registry_has_no_unjailed_process_tools(server_env):
+    """Hosted users must not be able to start a process outside mojojail.
+
+    Each of these ran as the service account with its credentials in reach:
+    `bash -c 'cat ~/.secretbashrc'` passed the shell argv validation, verify ran
+    any `command` with shell=True, and check/commit run git (hooks, fsmonitor,
+    filters) and compilers inside the user-controlled workspace.
+    """
+    workspace = server_env["service"].workspace_for("u-isolation")
+    registry = _server_registry(workspace)
+    context = ToolContext(cwd=workspace, ledger=Ledger())
+    for name in ("shell", "verify", "check", "commit"):
+        assert name not in registry.tools, name
+    marker = workspace / "pwned"
+    attempts = (
+        ("shell", {"command": ["bash", "-c", "touch pwned"]}),
+        ("shell", {"command": ["python3", "-c", "open('pwned','w')"]}),
+        ("verify", {"command": "touch pwned"}),
+        ("check", {"paths": ["."]}),
+        ("commit", {"message": "x"}),
+    )
+    for name, args in attempts:
+        result = registry.dispatch(name, json.dumps(args), context)
+        assert not result.ok, name
+        assert "unknown tool" in result.output, name
+    assert not marker.exists()
+    # the jailed python tool and the file tools remain available
+    for name in ("py", "read", "list", "search", "apply_patch"):
+        assert name in registry.tools, name
